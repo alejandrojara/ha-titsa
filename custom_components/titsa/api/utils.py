@@ -14,7 +14,10 @@ _SPANISH_PARTICLES = frozenset(
 _PRESERVE_UPPER = frozenset({"TFS", "TFN", "ULL", "IES", "CEIP", "S/C", "TITSA", "GC", "TF", "(T)"})
 
 _LINE_NUMERIC_PREFIX_RE = re.compile(r"^0*(\d+)([A-Za-z]*)$")
+_LINE_SORT_RE = re.compile(r"^(\d+)(.*)$")
 _WORD_LEAD_RE = re.compile(r'^([("\'\-/]*)([^\W\d_])(.*)$', re.UNICODE)
+_DOTTED_ABBREV_RE = re.compile(r"\.(?=[A-ZÁÉÍÓÚÜÑ]{2})")
+_DOTTED_ACRONYM_RE = re.compile(r"(?:[A-ZÁÉÍÓÚÜÑ]\.){2,}")
 
 
 def normalize_text(text: str) -> str:
@@ -41,7 +44,7 @@ def normalize_line_code(raw: str) -> str:
 def line_sort_key(line: str) -> tuple[int, int, str]:
     """Natural sort key for TITSA line codes (10 < 14 < 126 < 238 < 936 < 'A1')."""
     normalized = normalize_line_code(line)
-    match = re.match(r"^(\d+)(.*)$", normalized)
+    match = _LINE_SORT_RE.match(normalized)
     if match:
         return (0, int(match.group(1)), match.group(2))
     return (1, 0, normalized)
@@ -54,14 +57,14 @@ def clean_titsa_stop_name(raw: str) -> str:
         return ""
     # Normalize dotted abbreviations without space like "STA.CRUZ" -> "STA. CRUZ"
     # without breaking single-letter dotted acronyms like "U.L.L."
-    collapsed = re.sub(r"\.(?=[A-ZÁÉÍÓÚÜÑ]{2})", ". ", collapsed)
+    collapsed = _DOTTED_ABBREV_RE.sub(". ", collapsed)
     if collapsed != collapsed.upper():
         return collapsed
 
     words = collapsed.split(" ")
     result: list[str] = []
     for idx, token in enumerate(words):
-        if token in _PRESERVE_UPPER or re.fullmatch(r"(?:[A-ZÁÉÍÓÚÜÑ]\.){2,}", token):
+        if token in _PRESERVE_UPPER or _DOTTED_ACRONYM_RE.fullmatch(token):
             result.append(token)
             continue
         lower = token.lower()

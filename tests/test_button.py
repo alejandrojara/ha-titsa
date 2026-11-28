@@ -73,3 +73,67 @@ async def test_refresh_button_triggers_update_and_enforces_cooldown(
             blocking=True,
         )
     assert mock_fetch.call_count == 2
+
+
+async def test_refresh_button_stays_available_after_transient_error(
+    hass: HomeAssistant,
+    mock_titsa_network,
+) -> None:
+    """Refresh button remains available even when sensors turn unavailable so users can retry."""
+    from custom_components.titsa.api import TitsaConnectionError
+
+    mock_fetch, _ = mock_titsa_network
+    entry = MockConfigEntry(
+        domain=DOMAIN,
+        title="TITSA",
+        data={},
+        subentries_data=[
+            {
+                "data": {
+                    CONF_STOP_ID: "1580",
+                    CONF_STOP_NAME: "Nuevo Obrero",
+                    CONF_LINES: [],
+                    CONF_SCHEDULE_ENTITY: None,
+                },
+                "subentry_type": SUBENTRY_TYPE_STOP,
+                "title": "Nuevo Obrero (1580)",
+                "unique_id": "1580",
+            }
+        ],
+    )
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+
+    coordinator = next(iter(entry.runtime_data.coordinators.values()))
+    subentry = next(iter(entry.subentries.values()))
+    entity_registry = er.async_get(hass)
+    button_id = entity_registry.async_get_entity_id(
+        BUTTON_DOMAIN, DOMAIN, f"{subentry.subentry_id}_refresh"
+    )
+    assert button_id is not None
+
+    # Simulate a transient coordinator polling failure -> sensor unavailable, button stays available
+    mock_fetch.side_effect = TitsaConnectionError("timeout")
+    await coordinator.async_refresh()
+    await hass.async_block_till_done()
+
+    sensor_state = hass.states.get("sensor.nuevo_obrero_1580_next_bus")
+    button_state = hass.states.get(button_id)
+    assert sensor_state is not None
+    assert sensor_state.state == "unavailable"
+    assert button_state is not None
+    assert button_state.state != "unavailable"
+
+    # Once titsa.com recovers, pressing the refresh button recovers the sensor immediately
+    mock_fetch.side_effect = None
+    await hass.services.async_call(
+        BUTTON_DOMAIN,
+        SERVICE_PRESS,
+        {ATTR_ENTITY_ID: button_id},
+        blocking=True,
+    )
+    await hass.async_block_till_done()
+    sensor_state = hass.states.get("sensor.nuevo_obrero_1580_next_bus")
+    assert sensor_state is not None
+    assert sensor_state.state != "unavailable"

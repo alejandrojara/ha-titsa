@@ -24,7 +24,7 @@ _LOGGER = logging.getLogger(__name__)
 
 DEFAULT_CORRESPONDENCIAS_URL = "https://titsa.com/correspondencias.php"
 DEFAULT_TIMEOUT_SECONDS = 12.0
-DEFAULT_USER_AGENT = "HomeAssistant-TITSA/20261122.0 (+https://github.com/alejandrojara/ha-titsa)"
+DEFAULT_USER_AGENT = "HomeAssistant-TITSA/20261128.0 (+https://github.com/alejandrojara/ha-titsa)"
 
 
 class TitsaRealtimeProvider(ABC):
@@ -53,6 +53,7 @@ class TitsaWebProvider(TitsaRealtimeProvider):
         self._fallback_session_factory = fallback_session_factory
         self._unverified_session: aiohttp.ClientSession | None = None
         self._use_unverified_ssl = False
+        self._ssl_fallback_lock = asyncio.Lock()
         self._semaphore = semaphore or asyncio.Semaphore(2)
         self._base_url = base_url
         self._timeout = aiohttp.ClientTimeout(total=timeout)
@@ -71,6 +72,24 @@ class TitsaWebProvider(TitsaRealtimeProvider):
         if self._use_unverified_ssl and self._unverified_session is not None:
             return self._unverified_session
         return self._session
+
+    async def _async_ensure_fallback_session(
+        self, ssl_err: Exception
+    ) -> aiohttp.ClientSession | None:
+        """Lazily initialize the unverified HTTPS session once across concurrent requests."""
+        if self._fallback_session_factory is None:
+            return None
+        async with self._ssl_fallback_lock:
+            if not self._use_unverified_ssl or self._unverified_session is None:
+                _LOGGER.info(
+                    "TLS certificate verification failed for %s (%s); "
+                    "using unverified HTTPS session for public TITSA arrival tables",
+                    self._base_url,
+                    ssl_err,
+                )
+                self._unverified_session = self._fallback_session_factory()
+                self._use_unverified_ssl = True
+            return self._unverified_session
 
     async def _async_fetch_raw(
         self,
@@ -118,27 +137,26 @@ class TitsaWebProvider(TitsaRealtimeProvider):
         """Fetch and parse real-time arrivals for a TITSA stop."""
         clean_stop_id = str(stop_id).strip()
         async with self._semaphore:
+            active_session = self._get_active_session()
             try:
-                raw_bytes, charset = await self._async_fetch_raw(
-                    self._get_active_session(), clean_stop_id
-                )
+                raw_bytes, charset = await self._async_fetch_raw(active_session, clean_stop_id)
             except (aiohttp.ClientSSLError, ssl.SSLError) as ssl_err:
-                if self._use_unverified_ssl or self._fallback_session_factory is None:
+                if (
+                    active_session is self._unverified_session
+                    or self._fallback_session_factory is None
+                ):
                     raise TitsaConnectionError(
                         f"TLS error fetching stop {clean_stop_id} from titsa.com: {ssl_err}"
                     ) from ssl_err
 
-                _LOGGER.info(
-                    "TLS certificate verification failed for %s (%s); "
-                    "using unverified HTTPS session for public TITSA arrival tables",
-                    self._base_url,
-                    ssl_err,
-                )
-                self._unverified_session = self._fallback_session_factory()
-                self._use_unverified_ssl = True
+                fallback_session = await self._async_ensure_fallback_session(ssl_err)
+                if fallback_session is None:
+                    raise TitsaConnectionError(
+                        f"TLS error fetching stop {clean_stop_id} from titsa.com: {ssl_err}"
+                    ) from ssl_err
                 try:
                     raw_bytes, charset = await self._async_fetch_raw(
-                        self._unverified_session, clean_stop_id
+                        fallback_session, clean_stop_id
                     )
                 except (TimeoutError, aiohttp.ClientError) as retry_err:
                     raise TitsaConnectionError(

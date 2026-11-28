@@ -50,8 +50,12 @@ async def test_diagnostics_output(
     assert diag["provider"]["ssl_fallback_active"] is False
     assert diag["catalog"]["stops_count"] == 6
     assert diag["catalog"]["lines_count"] == 6
+    assert diag["catalog"]["csv_background_running"] is False
     assert len(diag["stops"]) == 1
     assert diag["stops"][0]["stop_id"] == "1580"
     assert diag["stops"][0]["selected_lines"] == ["238"]
     assert diag["stops"][0]["filtered_arrivals_count"] == 1
     assert diag["stops"][0]["last_update_success"] is True
+    assert diag["stops"][0]["manual_snapshot"] is False
+    assert diag["stops"][0]["manual_snapshot_expires_at"] is None
+    assert isinstance(diag["stops"][0]["update_interval_seconds"], float)

@@ -37,6 +37,11 @@ class TitsaRefreshButton(TitsaStopEntity, ButtonEntity):
         super().__init__(coordinator)
         self._attr_unique_id = f"{coordinator.subentry.subentry_id}_refresh"
 
+    @property
+    def available(self) -> bool:
+        """Keep the manual refresh button available to allow retrying after transient errors."""
+        return True
+
     async def async_press(self) -> None:
         """Handle manual refresh button press."""
         await self.coordinator.async_manual_refresh()

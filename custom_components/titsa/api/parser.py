@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from html.parser import HTMLParser
 import re
 from zoneinfo import ZoneInfo
@@ -173,7 +173,10 @@ def _parse_minutes(
         return None
     norm = normalize_text(text)
 
-    if any(marker in norm for marker in ("en parada", "llegando", "inminente", "< 1", "<1")):
+    if norm == "ahora" or any(
+        marker in norm
+        for marker in ("en parada", "llegando", "inminente", "< 1", "<1", "menos de 1")
+    ):
         return (0, False)
 
     # Handle explicit HH:MM scheduled clock time without misreading HH as minutes
@@ -184,10 +187,21 @@ def _parse_minutes(
         hour, minute = int(clock_match.group(1)), int(clock_match.group(2))
         if not (0 <= hour <= 23 and 0 <= minute <= 59):
             return None
-        candidate = estimation_time.replace(hour=hour, minute=minute, second=0, microsecond=0)
-        if candidate < estimation_time - timedelta(minutes=2):
-            candidate += timedelta(days=1)
-        delta_minutes = max(0, int((candidate - estimation_time).total_seconds() // 60))
+        est_utc = estimation_time.astimezone(UTC)
+        cutoff_utc = est_utc - timedelta(minutes=2)
+        base_day = estimation_time.replace(
+            hour=hour, minute=minute, second=0, microsecond=0, fold=0
+        )
+        candidates = (
+            base_day,
+            base_day.replace(fold=1),
+            (base_day + timedelta(days=1)).replace(fold=0),
+        )
+        chosen_utc = next(
+            (cand.astimezone(UTC) for cand in candidates if cand.astimezone(UTC) >= cutoff_utc),
+            candidates[-1].astimezone(UTC),
+        )
+        delta_minutes = max(0, int((chosen_utc - est_utc).total_seconds() // 60))
         return (delta_minutes, False)
 
     hm_match = _HOURS_MINUTES_RE.search(norm)
@@ -289,7 +303,9 @@ def _extract_arrivals_table(
             if not line_code:
                 continue
             destination = " ".join(dest_raw.split()).strip()
-            est_arrival = estimation_time + timedelta(minutes=minutes)
+            est_arrival = (estimation_time.astimezone(UTC) + timedelta(minutes=minutes)).astimezone(
+                CANARY_TZ
+            )
             table_arrivals.append(
                 BusArrival(
                     line=line_code,
@@ -319,10 +335,18 @@ def _resolve_12h_estimation_time(parsed: datetime, ref_now: datetime) -> datetim
     within ±30 min of ref_now, apply the shift. Historical fixtures or future
     24h server timestamps remain untouched.
     """
+    ref_utc = ref_now.astimezone(UTC)
+    fold1 = parsed.replace(fold=1)
+    if parsed.utcoffset() != fold1.utcoffset():
+        fold0_delta = abs((parsed.astimezone(UTC) - ref_utc).total_seconds())
+        fold1_delta = abs((fold1.astimezone(UTC) - ref_utc).total_seconds())
+        if fold1_delta < fold0_delta and fold1_delta <= 30 * 60:
+            parsed = fold1
+
     if not (1 <= parsed.hour <= 12):
         return parsed
 
-    base_delta = abs((parsed - ref_now).total_seconds())
+    base_delta = abs((parsed.astimezone(UTC) - ref_utc).total_seconds())
     if base_delta <= 6 * 3600:
         return parsed
 
@@ -330,8 +354,8 @@ def _resolve_12h_estimation_time(parsed: datetime, ref_now: datetime) -> datetim
         parsed + timedelta(hours=12),
         parsed - timedelta(hours=12),
     )
-    best = min(candidates, key=lambda dt: abs((dt - ref_now).total_seconds()))
-    if abs((best - ref_now).total_seconds()) <= 30 * 60:
+    best = min(candidates, key=lambda dt: abs((dt.astimezone(UTC) - ref_utc).total_seconds()))
+    if abs((best.astimezone(UTC) - ref_utc).total_seconds()) <= 30 * 60:
         return best
     return parsed
 
@@ -343,8 +367,9 @@ def parse_correspondencias_html(
     now: datetime | None = None,
 ) -> StopArrivals:
     """Parse HTML returned by titsa.com/correspondencias.php?idc=<stop_id>."""
+    clean_stop_id = str(stop_id).strip()
     if not html or not html.strip():
-        raise TitsaParseError(f"Empty HTML response for stop {stop_id}")
+        raise TitsaParseError(f"Empty HTML response for stop {clean_stop_id}")
 
     parser = _CorrespondenciasHTMLParser()
     parser.feed(html)
@@ -354,7 +379,7 @@ def parse_correspondencias_html(
     norm_text = normalize_text(plain_text)
 
     if any(marker in norm_text for marker in _NOT_FOUND_MARKERS):
-        raise TitsaStopNotFoundError(stop_id)
+        raise TitsaStopNotFoundError(clean_stop_id)
 
     # Extract stop name & optional verified stop ID from page heading
     stop_name_raw: str | None = None
@@ -390,7 +415,7 @@ def parse_correspondencias_html(
             estimation_from_server = True
         except ValueError as err:
             raise TitsaParseError(
-                f"Invalid estimation timestamp for stop {stop_id}: {err}"
+                f"Invalid estimation timestamp for stop {clean_stop_id}: {err}"
             ) from err
     else:
         estimation_time = ref_now
@@ -399,13 +424,14 @@ def parse_correspondencias_html(
 
     # Detect TITSA PHP response for unknown stop IDs ("INFORMACIÓN PARADA  (99999)" with no buses)
     if has_empty_stop_header and not arrivals:
-        raise TitsaStopNotFoundError(stop_id)
+        raise TitsaStopNotFoundError(clean_stop_id)
 
     # Validate that this page is actually a TITSA stop page
     has_no_buses_notice = any(marker in norm_text for marker in _NO_BUSES_MARKERS)
     if not found_table and not estimation_from_server and not stop_name_raw:
         raise TitsaParseError(
-            f"Unexpected HTML structure for stop {stop_id}: missing header, table, and estimation"
+            f"Unexpected HTML structure for stop {clean_stop_id}: "
+            "missing header, table, and estimation"
         )
 
     if (
@@ -413,13 +439,13 @@ def parse_correspondencias_html(
         and not arrivals
         and not found_table
         and not has_no_buses_notice
-        and f"({stop_id})" not in plain_text
+        and f"({clean_stop_id})" not in plain_text
     ):
-        raise TitsaStopNotFoundError(stop_id)
+        raise TitsaStopNotFoundError(clean_stop_id)
 
-    stop_name = clean_titsa_stop_name(stop_name_raw) if stop_name_raw else f"Stop {stop_id}"
+    stop_name = clean_titsa_stop_name(stop_name_raw) if stop_name_raw else f"Stop {clean_stop_id}"
     return StopArrivals(
-        stop_id=str(stop_id).strip(),
+        stop_id=clean_stop_id,
         stop_name=stop_name,
         estimation_time=estimation_time,
         arrivals=tuple(arrivals),

@@ -25,6 +25,7 @@ from .const import CATALOG_REFRESH_INTERVAL, STORAGE_KEY, STORAGE_VERSION
 
 _LOGGER = logging.getLogger(__name__)
 CSV_FAILURE_BACKOFF_SECONDS = 300.0
+GTFS_FAILURE_BACKOFF_SECONDS = 300.0
 
 
 def _is_stale(iso_timestamp: str | None) -> bool:
@@ -58,9 +59,11 @@ class TitsaCatalogStore:
         self._loaded = False
         self._csv_lock = asyncio.Lock()
         self._gtfs_lock = asyncio.Lock()
-        self._gtfs_ready_event = asyncio.Event()
+        self._save_lock = asyncio.Lock()
+        self._csv_task: asyncio.Task[None] | None = None
         self._gtfs_task: asyncio.Task[None] | None = None
         self._csv_last_failure_monotonic: float | None = None
+        self._gtfs_last_failure_monotonic: float | None = None
 
     @property
     def data(self) -> CatalogData:
@@ -77,6 +80,16 @@ class TitsaCatalogStore:
         """Return True if the compact GTFS stop→routes index is populated."""
         return bool(self._data.stop_routes)
 
+    @property
+    def is_csv_stale(self) -> bool:
+        """Return True if the stops/lines CSV cache is missing or past its TTL."""
+        return not self._data.stops or not self._data.lines or _is_stale(self._data.csv_updated_at)
+
+    @property
+    def is_gtfs_stale(self) -> bool:
+        """Return True if the compact GTFS stop→routes index is missing or past its TTL."""
+        return not self._data.stop_routes or _is_stale(self._data.gtfs_updated_at)
+
     async def async_load(self) -> None:
         """Load persisted catalog from .storage without performing network I/O."""
         if self._loaded:
@@ -84,35 +97,33 @@ class TitsaCatalogStore:
         raw = await self._store.async_load()
         if isinstance(raw, dict):
             self._data = CatalogData.from_storage_dict(raw)
-            if self._data.stop_routes:
-                self._gtfs_ready_event.set()
         self._loaded = True
+
+    async def _async_save(self) -> None:
+        """Persist current catalog snapshot to .storage without concurrent write races."""
+        async with self._save_lock:
+            await self._store.async_save(self._data.to_storage_dict())
 
     def _is_csv_in_failure_backoff(self) -> bool:
         if self._csv_last_failure_monotonic is None:
             return False
         return (time.monotonic() - self._csv_last_failure_monotonic) < CSV_FAILURE_BACKOFF_SECONDS
 
+    def _is_gtfs_in_failure_backoff(self) -> bool:
+        if self._gtfs_last_failure_monotonic is None:
+            return False
+        return (time.monotonic() - self._gtfs_last_failure_monotonic) < GTFS_FAILURE_BACKOFF_SECONDS
+
     async def async_ensure_csv_fresh(self, *, force: bool = False) -> bool:
         """Ensure lightweight stops (329 KB) and lines (22 KB) CSVs are loaded and fresh."""
         await self.async_load()
-        if (
-            not force
-            and self._data.stops
-            and self._data.lines
-            and not _is_stale(self._data.csv_updated_at)
-        ):
+        if not force and not self.is_csv_stale:
             return True
         if not force and self._is_csv_in_failure_backoff():
             return bool(self._data.stops)
 
         async with self._csv_lock:
-            if (
-                not force
-                and self._data.stops
-                and self._data.lines
-                and not _is_stale(self._data.csv_updated_at)
-            ):
+            if not force and not self.is_csv_stale:
                 return True
             if not force and self._is_csv_in_failure_backoff():
                 return bool(self._data.stops)
@@ -133,7 +144,7 @@ class TitsaCatalogStore:
             self._data.stops = stops
             self._data.lines = lines
             self._data.csv_updated_at = datetime.now(UTC).isoformat()
-            await self._store.async_save(self._data.to_storage_dict())
+            await self._async_save()
             _LOGGER.debug(
                 "Cached TITSA Open Data CSV catalog: %d stops, %d lines",
                 len(stops),
@@ -144,14 +155,16 @@ class TitsaCatalogStore:
     async def async_refresh_gtfs_index(self, *, force: bool = False) -> bool:
         """Build or refresh compact stop_id -> routes index from the GTFS ZIP without event-loop I/O."""
         await self.async_load()
-        if not force and self._data.stop_routes and not _is_stale(self._data.gtfs_updated_at):
-            self._gtfs_ready_event.set()
+        if not force and not self.is_gtfs_stale:
             return True
+        if not force and self._is_gtfs_in_failure_backoff():
+            return bool(self._data.stop_routes)
 
         async with self._gtfs_lock:
-            if not force and self._data.stop_routes and not _is_stale(self._data.gtfs_updated_at):
-                self._gtfs_ready_event.set()
+            if not force and not self.is_gtfs_stale:
                 return True
+            if not force and self._is_gtfs_in_failure_backoff():
+                return bool(self._data.stop_routes)
 
             try:
                 gtfs_url, modified = await self._client.async_get_gtfs_metadata()
@@ -162,9 +175,9 @@ class TitsaCatalogStore:
                     and modified
                     and modified == self._data.gtfs_modified
                 ):
+                    self._gtfs_last_failure_monotonic = None
                     self._data.gtfs_updated_at = datetime.now(UTC).isoformat()
-                    await self._store.async_save(self._data.to_storage_dict())
-                    self._gtfs_ready_event.set()
+                    await self._async_save()
                     return True
 
                 gtfs_bytes = await self._client.async_download_gtfs_bytes(gtfs_url)
@@ -172,28 +185,51 @@ class TitsaCatalogStore:
                     extract_stop_routes_from_gtfs_bytes, gtfs_bytes
                 )
             except TitsaError as err:
+                self._gtfs_last_failure_monotonic = time.monotonic()
                 _LOGGER.warning(
                     "Unable to build TITSA GTFS stop-routes index (fallback active): %s",
                     err,
                 )
                 return bool(self._data.stop_routes)
 
+            self._gtfs_last_failure_monotonic = None
             self._data.stop_routes = stop_routes
             self._data.gtfs_updated_at = datetime.now(UTC).isoformat()
             if modified:
                 self._data.gtfs_modified = modified
-            await self._store.async_save(self._data.to_storage_dict())
-            self._gtfs_ready_event.set()
+            await self._async_save()
             _LOGGER.debug(
                 "Cached compact TITSA GTFS stop-routes index for %d stops",
                 len(stop_routes),
             )
             return True
 
-    def start_background_gtfs_refresh(self) -> asyncio.Task[None]:
-        """Schedule non-blocking GTFS index build in the background if not already running."""
+    def start_background_csv_refresh(self) -> asyncio.Task[None] | None:
+        """Schedule non-blocking CSV catalog refresh in the background when stale."""
+        if self._csv_task is not None and not self._csv_task.done():
+            return self._csv_task
+        if self._loaded and not self.is_csv_stale:
+            return None
+
+        async def _runner() -> None:
+            try:
+                await self.async_ensure_csv_fresh()
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001
+                _LOGGER.exception("Unexpected error refreshing TITSA CSV catalog in background")
+
+        self._csv_task = self._hass.async_create_background_task(
+            _runner(), name="titsa_csv_catalog_refresh"
+        )
+        return self._csv_task
+
+    def start_background_gtfs_refresh(self) -> asyncio.Task[None] | None:
+        """Schedule non-blocking GTFS index build in the background when missing or stale."""
         if self._gtfs_task is not None and not self._gtfs_task.done():
             return self._gtfs_task
+        if self._loaded and not self.is_gtfs_stale:
+            return None
 
         async def _runner() -> None:
             try:
@@ -209,7 +245,10 @@ class TitsaCatalogStore:
         return self._gtfs_task
 
     def cancel_background_tasks(self) -> None:
-        """Cancel any running background catalog refresh task."""
+        """Cancel any running background catalog refresh tasks."""
+        if self._csv_task is not None and not self._csv_task.done():
+            self._csv_task.cancel()
+        self._csv_task = None
         if self._gtfs_task is not None and not self._gtfs_task.done():
             self._gtfs_task.cancel()
         self._gtfs_task = None
@@ -278,5 +317,6 @@ class TitsaCatalogStore:
             "csv_updated_at": self._data.csv_updated_at,
             "gtfs_updated_at": self._data.gtfs_updated_at,
             "gtfs_modified": self._data.gtfs_modified,
+            "csv_background_running": bool(self._csv_task and not self._csv_task.done()),
             "gtfs_background_running": bool(self._gtfs_task and not self._gtfs_task.done()),
         }

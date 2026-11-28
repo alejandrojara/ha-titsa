@@ -330,6 +330,8 @@ async def test_stop_subentry_flow_rejects_invalid_line_when_catalog_empty(
     assert flow["step_id"] == "configure"
 
     # Invalid arbitrary text in lines is rejected instead of creating a broken subentry
+    # AND does not trigger a duplicate live HTTP fetch for the same empty-arrivals stop
+    assert mock_fetch.call_count == 1
     flow = await hass.config_entries.subentries.async_configure(
         flow["flow_id"],
         {
@@ -340,3 +342,28 @@ async def test_stop_subentry_flow_rejects_invalid_line_when_catalog_empty(
     assert flow["type"] is FlowResultType.FORM
     assert flow["step_id"] == "configure"
     assert flow["errors"] == {CONF_LINES: "invalid_line"}
+    assert mock_fetch.call_count == 1
+
+
+async def test_stop_subentry_flow_accepts_hash_prefixed_code(
+    hass: HomeAssistant,
+    mock_titsa_network,
+    sample_stop_routes,
+) -> None:
+    """Entering '#1580' (as copied from ha-titsa-card) resolves directly to stop 1580."""
+    entry = MockConfigEntry(domain=DOMAIN, title="TITSA", data={})
+    entry.add_to_hass(hass)
+    assert await hass.config_entries.async_setup(entry.entry_id)
+    await hass.async_block_till_done()
+    entry.runtime_data.catalog.data.stop_routes.update(sample_stop_routes)
+
+    flow = await hass.config_entries.subentries.async_init(
+        (entry.entry_id, SUBENTRY_TYPE_STOP),
+        context={"source": SOURCE_USER},
+    )
+    flow = await hass.config_entries.subentries.async_configure(
+        flow["flow_id"], {CONF_STOP_QUERY: "#1580"}
+    )
+    assert flow["type"] is FlowResultType.FORM
+    assert flow["step_id"] == "configure"
+    assert flow["description_placeholders"]["stop_id"] == "1580"

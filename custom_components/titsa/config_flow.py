@@ -98,6 +98,7 @@ class TitsaStopSubentryFlow(ConfigSubentryFlow):
         self._stop_name: str | None = None
         self._matching_stops: list[StopInfo] = []
         self._live_lines: list[str] = []
+        self._live_lines_fetched = False
 
     def _reset_search_state(self) -> None:
         """Clear selected stop state when returning to the search step."""
@@ -105,6 +106,7 @@ class TitsaStopSubentryFlow(ConfigSubentryFlow):
         self._stop_name = None
         self._matching_stops = []
         self._live_lines = []
+        self._live_lines_fetched = False
 
     def _get_parent_entry(self) -> TitsaConfigEntry:
         return self._get_entry()
@@ -138,10 +140,11 @@ class TitsaStopSubentryFlow(ConfigSubentryFlow):
 
         if user_input is not None:
             query = str(user_input.get(CONF_STOP_QUERY) or "").strip()
+            code_query = query.lstrip("#").strip() if query.startswith("#") else query
             if not query:
                 errors[CONF_STOP_QUERY] = "stop_not_found"
-            elif query.isdigit():
-                cached_stop = catalog.get_stop(query)
+            elif code_query.isdigit():
+                cached_stop = catalog.get_stop(code_query)
                 if cached_stop is not None:
                     self._stop_id = cached_stop.stop_id
                     self._stop_name = cached_stop.name
@@ -151,7 +154,7 @@ class TitsaStopSubentryFlow(ConfigSubentryFlow):
 
                 # Stop not in CSV cache (new stop or Open Data offline): validate live
                 try:
-                    snapshot = await runtime_data.provider.async_get_stop_arrivals(query)
+                    snapshot = await runtime_data.provider.async_get_stop_arrivals(code_query)
                 except TitsaStopNotFoundError:
                     errors[CONF_STOP_QUERY] = "stop_not_found"
                 except TitsaError:
@@ -160,6 +163,7 @@ class TitsaStopSubentryFlow(ConfigSubentryFlow):
                     self._stop_id = snapshot.stop_id
                     self._stop_name = snapshot.stop_name
                     self._live_lines = [a.line for a in snapshot.arrivals]
+                    self._live_lines_fetched = True
                     if self._is_stop_already_configured(self._stop_id):
                         return self.async_abort(reason="already_configured")
                     return await self.async_step_configure()
@@ -296,7 +300,8 @@ class TitsaStopSubentryFlow(ConfigSubentryFlow):
             if reconfigure_subentry is not None
             else []
         )
-        if stop_id not in catalog.data.stop_routes and not self._live_lines:
+        if stop_id not in catalog.data.stop_routes and not self._live_lines_fetched:
+            self._live_lines_fetched = True
             try:
                 snapshot = await runtime_data.provider.async_get_stop_arrivals(stop_id)
                 self._live_lines = [a.line for a in snapshot.arrivals]

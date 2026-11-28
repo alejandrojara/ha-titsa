@@ -6,7 +6,7 @@ from datetime import timedelta
 
 DOMAIN = "titsa"
 INTEGRATION_NAME = "TITSA"
-VERSION = "20261122.0"
+VERSION = "20261128.0"
 
 SUBENTRY_TYPE_STOP = "stop"
 

@@ -109,6 +109,12 @@ def test_search_stops_accent_insensitive_and_id_priority(sample_stops) -> None:
     nuevo = search_stops(sample_stops, "nuevo obrero")
     assert [s.stop_id for s in nuevo] == ["1580", "1581"]
 
+    hashed = search_stops(sample_stops, "#1580")
+    assert [s.stop_id for s in hashed] == ["1580"]
+
+    assert search_stops(sample_stops, "   ") == []
+    assert search_stops(sample_stops, "\u0301") == []
+
 
 def test_utils_cleaning_and_sorting() -> None:
     """Verify stop-name cleaning, line normalization, and natural sorting."""

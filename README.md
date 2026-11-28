@@ -66,9 +66,9 @@ Cada parada crea su propio **Dispositivo** en Home Assistant con:
 
 | Entidad | Tipo | Descripción |
 | :--- | :--- | :--- |
-| `sensor.<parada>_proxima_guagua` | `sensor` (`timestamp`) | Hora estimada de la próxima guagua (filtrada o de todas las líneas). Expone `arrivals`, `next_line`, `next_destination`, `next_minutes`, `polling_paused` y `last_estimation`. |
-| `sensor.<parada>_linea_<N>` | `sensor` (`timestamp`) | Creado **solo para cada línea seleccionada en el filtro**. Expone `line`, `destination`, `minutes`, `following_arrivals` y `polling_paused`. |
-| `button.<parada>_actualizar` | `button` | Refresco puntual bajo demanda (funciona también con la ventana horaria en pausa; *cooldown* de 30 s). |
+| `sensor.<parada>_proxima_guagua` | `sensor` (`timestamp`) | Hora estimada de la próxima guagua (filtrada o de todas las líneas). Expone `arrivals`, `next_line`, `next_destination`, `next_minutes`, `polling_paused`, `manual_snapshot`, `manual_snapshot_expires_at`, `schedule_entity` y `last_estimation`. |
+| `sensor.<parada>_linea_<N>` | `sensor` (`timestamp`) | Creado **solo para cada línea seleccionada en el filtro**. Expone `line`, `destination`, `minutes`, `following_arrivals`, `polling_paused`, `manual_snapshot`, `manual_snapshot_expires_at`, `schedule_entity` y `last_estimation`. |
+| `button.<parada>_actualizar` | `button` | Refresco puntual bajo demanda (funciona también con la ventana horaria en pausa o en modo solo manual; *cooldown* de 30 s y vigencia automática de 3 min reflejada en `manual_snapshot_expires_at`). |
 
 > Los `entity_id` se generan automáticamente en el idioma de tu Home Assistant (en español `_proxima_guagua`, `_linea_<N>`, `_actualizar`; en inglés `_next_bus`, `_line_<N>`, `_refresh`).
 

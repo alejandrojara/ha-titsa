@@ -118,3 +118,61 @@ async def test_web_provider_ssl_fallback_on_incomplete_cert_chain(html_1580: str
     assert verified_session.get.call_count == 1
     assert unverified_session.get.call_count == 2
     assert factory_calls == 1
+
+
+async def test_web_provider_concurrent_ssl_fallback_succeeds_for_all_callers(
+    html_1580: str,
+) -> None:
+    """Two simultaneous requests hitting TLS errors both recover and initialize fallback once."""
+    entered = 0
+    both_entered = asyncio.Event()
+
+    conn_key = MagicMock()
+    cert_err = ssl.SSLCertVerificationError(1, "unable to get local issuer certificate")
+    ssl_error = aiohttp.ClientConnectorCertificateError(conn_key, cert_err)
+
+    def _failing_cm(*_args, **_kwargs) -> MagicMock:
+        cm = MagicMock()
+
+        async def _aenter() -> None:
+            nonlocal entered
+            entered += 1
+            if entered == 2:
+                both_entered.set()
+            await both_entered.wait()
+            raise ssl_error
+
+        cm.__aenter__ = AsyncMock(side_effect=_aenter)
+        cm.__aexit__ = AsyncMock(return_value=None)
+        return cm
+
+    verified_session = MagicMock(spec=aiohttp.ClientSession)
+    verified_session.get = MagicMock(side_effect=_failing_cm)
+
+    unverified_session = MagicMock(spec=aiohttp.ClientSession)
+    unverified_session.get = MagicMock(
+        side_effect=lambda *_a, **_kw: _mock_response(200, html_1580.encode("utf-8"))
+    )
+    factory_calls = 0
+
+    def _factory() -> aiohttp.ClientSession:
+        nonlocal factory_calls
+        factory_calls += 1
+        return unverified_session
+
+    provider = TitsaWebProvider(
+        verified_session,
+        fallback_session_factory=_factory,
+        semaphore=asyncio.Semaphore(2),
+    )
+
+    res1, res2 = await asyncio.gather(
+        provider.async_get_stop_arrivals("1580"),
+        provider.async_get_stop_arrivals("1580"),
+    )
+
+    assert res1.stop_id == "1580"
+    assert res2.stop_id == "1580"
+    assert provider.ssl_fallback_active is True
+    assert factory_calls == 1
+    assert unverified_session.get.call_count == 2

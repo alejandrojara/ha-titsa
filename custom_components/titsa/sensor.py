@@ -21,18 +21,18 @@ PARALLEL_UPDATES = 0
 
 
 def _cleanup_orphaned_line_sensors(
-    hass: HomeAssistant,
-    entry: TitsaConfigEntry,
+    entity_registry: er.EntityRegistry,
+    existing_entries: list[er.RegistryEntry],
     coordinator: TitsaStopCoordinator,
     active_unique_ids: set[str],
 ) -> None:
     """Remove stale per-line sensors when a stop subentry is reconfigured."""
-    entity_registry = er.async_get(hass)
-    line_prefix = f"{coordinator.subentry.subentry_id}_line_"
-    for entity_entry in er.async_entries_for_config_entry(entity_registry, entry.entry_id):
+    subentry_id = coordinator.subentry.subentry_id
+    line_prefix = f"{subentry_id}_line_"
+    for entity_entry in existing_entries:
         if (
             entity_entry.domain == Platform.SENSOR
-            and entity_entry.config_subentry_id == coordinator.subentry.subentry_id
+            and entity_entry.config_subentry_id == subentry_id
             and entity_entry.unique_id.startswith(line_prefix)
             and entity_entry.unique_id not in active_unique_ids
         ):
@@ -45,6 +45,8 @@ async def async_setup_entry(
     async_add_entities: AddConfigEntryEntitiesCallback,
 ) -> None:
     """Set up TITSA sensor entities for every configured stop subentry."""
+    entity_registry = er.async_get(hass)
+    existing_entries = er.async_entries_for_config_entry(entity_registry, entry.entry_id)
     for subentry_id, coordinator in entry.runtime_data.coordinators.items():
         entities: list[SensorEntity] = [TitsaNextBusSensor(coordinator)]
         active_unique_ids: set[str] = {f"{subentry_id}_next_bus"}
@@ -56,7 +58,9 @@ async def async_setup_entry(
             if line_sensor.unique_id:
                 active_unique_ids.add(line_sensor.unique_id)
 
-        _cleanup_orphaned_line_sensors(hass, entry, coordinator, active_unique_ids)
+        _cleanup_orphaned_line_sensors(
+            entity_registry, existing_entries, coordinator, active_unique_ids
+        )
         async_add_entities(entities, config_subentry_id=subentry_id)
 
 
@@ -67,7 +71,14 @@ class TitsaNextBusSensor(TitsaStopEntity, SensorEntity):
     _attr_icon = "mdi:bus-clock"
     _attr_translation_key = "next_bus"
     _unrecorded_attributes = frozenset(
-        {"arrivals", "filtered_lines", "last_estimation", "manual_snapshot", "next_line_name"}
+        {
+            "arrivals",
+            "filtered_lines",
+            "last_estimation",
+            "manual_snapshot",
+            "manual_snapshot_expires_at",
+            "next_line_name",
+        }
     )
 
     def __init__(self, coordinator: TitsaStopCoordinator) -> None:
@@ -104,8 +115,9 @@ class TitsaNextBusSensor(TitsaStopEntity, SensorEntity):
                 "arrivals_count": 0,
                 "arrivals": [],
                 "last_estimation": None,
-                "polling_paused": False,
+                "polling_paused": not self.coordinator.is_polling_active,
                 "manual_snapshot": False,
+                "manual_snapshot_expires_at": None,
                 "schedule_entity": self.coordinator.schedule_entity,
             }
 
@@ -126,6 +138,11 @@ class TitsaNextBusSensor(TitsaStopEntity, SensorEntity):
             "last_estimation": (data.estimation_time.isoformat() if data.estimation_time else None),
             "polling_paused": data.polling_paused,
             "manual_snapshot": data.manual_snapshot,
+            "manual_snapshot_expires_at": (
+                data.manual_snapshot_expires_at.isoformat()
+                if data.manual_snapshot_expires_at
+                else None
+            ),
             "schedule_entity": self.coordinator.schedule_entity,
         }
 
@@ -137,7 +154,13 @@ class TitsaLineNextBusSensor(TitsaStopEntity, SensorEntity):
     _attr_icon = "mdi:bus"
     _attr_translation_key = "line_next_bus"
     _unrecorded_attributes = frozenset(
-        {"following_arrivals", "last_estimation", "line_name", "manual_snapshot"}
+        {
+            "following_arrivals",
+            "last_estimation",
+            "line_name",
+            "manual_snapshot",
+            "manual_snapshot_expires_at",
+        }
     )
 
     def __init__(self, coordinator: TitsaStopCoordinator, line_code: str) -> None:
@@ -187,6 +210,14 @@ class TitsaLineNextBusSensor(TitsaStopEntity, SensorEntity):
             "last_estimation": (
                 data.estimation_time.isoformat() if data and data.estimation_time else None
             ),
-            "polling_paused": data.polling_paused if data else False,
+            "polling_paused": (
+                data.polling_paused if data else not self.coordinator.is_polling_active
+            ),
             "manual_snapshot": data.manual_snapshot if data else False,
+            "manual_snapshot_expires_at": (
+                data.manual_snapshot_expires_at.isoformat()
+                if data and data.manual_snapshot_expires_at
+                else None
+            ),
+            "schedule_entity": self.coordinator.schedule_entity,
         }

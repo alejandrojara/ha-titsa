@@ -56,9 +56,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: TitsaConfigEntry) -> boo
     open_data_client = TitsaOpenDataClient(session, user_agent=USER_AGENT)
     catalog = TitsaCatalogStore(hass, open_data_client)
 
-    # Load lightweight CSV catalog immediately (non-fatal if Open Data is temporarily down)
-    await catalog.async_ensure_csv_fresh()
-    # Build/refresh compact GTFS stop->routes index in background without blocking startup
+    # Load persisted Open Data cache immediately; only pre-warm synchronously on cold start
+    # so existing installations never block Home Assistant restarts if Open Data is slow.
+    await catalog.async_load()
+    if not catalog.has_stops:
+        await catalog.async_ensure_csv_fresh()
+    elif catalog.is_csv_stale:
+        catalog.start_background_csv_refresh()
+    # Build/refresh compact GTFS stop->routes index in background when missing or stale
     catalog.start_background_gtfs_refresh()
 
     coordinators: dict[str, TitsaStopCoordinator] = {}

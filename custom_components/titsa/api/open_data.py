@@ -179,37 +179,46 @@ def search_stops(
 ) -> list[StopInfo]:
     """Search stops by exact ID, ID prefix, or accent-insensitive name tokens."""
     stripped = query.strip()
+    if stripped.startswith("#"):
+        candidate = stripped.lstrip("#").strip()
+        if candidate.isdigit():
+            stripped = candidate
     if not stripped:
         return []
 
-    exact: list[StopInfo] = []
-    id_prefix: list[StopInfo] = []
-    name_starts: list[StopInfo] = []
-    name_contains: list[StopInfo] = []
-
     norm_query = normalize_text(stripped)
     tokens = norm_query.split()
+    if not tokens:
+        return []
+
+    is_numeric = stripped.isdigit()
+    exact: list[StopInfo] = []
+    id_prefix: list[StopInfo] = []
+    name_starts: list[tuple[str, StopInfo]] = []
+    name_contains: list[tuple[str, StopInfo]] = []
 
     for stop in stops.values():
         if stop.stop_id == stripped:
             exact.append(stop)
             continue
-        if stripped.isdigit() and stop.stop_id.startswith(stripped):
+        if is_numeric and stop.stop_id.startswith(stripped):
             id_prefix.append(stop)
             continue
 
         norm_name = normalize_text(stop.name)
         if all(token in norm_name for token in tokens):
             if norm_name.startswith(norm_query):
-                name_starts.append(stop)
+                name_starts.append((norm_name, stop))
             else:
-                name_contains.append(stop)
+                name_contains.append((norm_name, stop))
 
     id_prefix.sort(key=lambda s: (len(s.stop_id), s.stop_id))
-    name_starts.sort(key=lambda s: (normalize_text(s.name), s.stop_id))
-    name_contains.sort(key=lambda s: (normalize_text(s.name), s.stop_id))
+    name_starts.sort(key=lambda item: (item[0], item[1].stop_id))
+    name_contains.sort(key=lambda item: (item[0], item[1].stop_id))
 
-    combined = exact + id_prefix + name_starts + name_contains
+    combined = (
+        exact + id_prefix + [stop for _, stop in name_starts] + [stop for _, stop in name_contains]
+    )
     return combined[:limit]
 
 
@@ -255,7 +264,10 @@ class TitsaOpenDataClient:
             return (fallback_url, None)
 
         modified = result.get("metadata_modified")
-        resources = result.get("resources") or []
+        resources = result.get("resources")
+        if not isinstance(resources, list):
+            return (fallback_url, str(modified) if modified else None)
+
         fmt_upper = preferred_format.upper()
         for res in resources:
             if not isinstance(res, dict):

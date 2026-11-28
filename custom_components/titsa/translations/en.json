@@ -89,6 +89,9 @@
   "exceptions": {
     "refresh_cooldown": {
       "message": "Please wait {seconds} seconds before refreshing this stop again."
+    },
+    "refresh_failed": {
+      "message": "Could not refresh this stop from TITSA. Please try again in a moment."
     }
   }
 }

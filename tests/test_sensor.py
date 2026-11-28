@@ -148,3 +148,11 @@ async def test_filtered_stop_creates_per_line_sensors_and_cleans_up_on_reconfigu
         entity_registry.async_get_entity_id("sensor", DOMAIN, f"{subentry.subentry_id}_line_238")
         is not None
     )
+
+
+def test_sensors_exclude_manual_snapshot_expires_at_from_recorder() -> None:
+    """Verify ephemeral manual_snapshot_expires_at is in _unrecorded_attributes on both sensors."""
+    from custom_components.titsa.sensor import TitsaLineNextBusSensor, TitsaNextBusSensor
+
+    assert "manual_snapshot_expires_at" in TitsaNextBusSensor._unrecorded_attributes
+    assert "manual_snapshot_expires_at" in TitsaLineNextBusSensor._unrecorded_attributes

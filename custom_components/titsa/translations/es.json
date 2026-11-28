@@ -89,6 +89,9 @@
   "exceptions": {
     "refresh_cooldown": {
       "message": "Espera {seconds} segundos antes de volver a actualizar esta parada."
+    },
+    "refresh_failed": {
+      "message": "No se pudo actualizar esta parada desde TITSA. Inténtalo de nuevo en unos instantes."
     }
   }
 }

@@ -100,5 +100,37 @@ async def test_catalog_survives_open_data_outage(hass: HomeAssistant) -> None:
     assert client.async_fetch_stops.call_count == 2
 
     assert await catalog.async_refresh_gtfs_index() is False
+    assert client.async_download_gtfs_bytes.call_count == 1
+    # GTFS backoff prevents hammering datos.tenerife.es on immediate retry
+    assert await catalog.async_refresh_gtfs_index() is False
+    assert client.async_download_gtfs_bytes.call_count == 1
+    # Explicit force=True bypasses GTFS failure backoff
+    assert await catalog.async_refresh_gtfs_index(force=True) is False
+    assert client.async_download_gtfs_bytes.call_count == 2
     assert catalog.has_stops is False
     assert catalog.has_gtfs_index is False
+
+
+async def test_catalog_skips_background_tasks_when_cache_is_fresh(
+    hass: HomeAssistant,
+    sample_stops,
+    sample_lines,
+) -> None:
+    """When CSV and GTFS caches are loaded and fresh, no redundant background tasks are spawned."""
+    client = AsyncMock(spec=TitsaOpenDataClient)
+    client.async_fetch_stops.return_value = sample_stops
+    client.async_fetch_lines.return_value = sample_lines
+    client.async_get_gtfs_metadata.return_value = (
+        "https://datos.tenerife.es/mock.zip",
+        "2026-11-20T00:00:46",
+    )
+    client.async_download_gtfs_bytes.return_value = _build_sample_gtfs_bytes()
+
+    catalog = TitsaCatalogStore(hass, client)
+    assert await catalog.async_ensure_csv_fresh() is True
+    assert await catalog.async_refresh_gtfs_index() is True
+
+    assert catalog.is_csv_stale is False
+    assert catalog.is_gtfs_stale is False
+    assert catalog.start_background_csv_refresh() is None
+    assert catalog.start_background_gtfs_refresh() is None

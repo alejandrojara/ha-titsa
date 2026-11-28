@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 import logging
@@ -61,6 +62,7 @@ class TitsaStopData:
     filtered_arrivals: tuple[BusArrival, ...]
     polling_paused: bool
     manual_snapshot: bool = False
+    manual_snapshot_expires_at: datetime | None = None
 
 
 class TitsaStopCoordinator(DataUpdateCoordinator[TitsaStopData]):
@@ -93,18 +95,27 @@ class TitsaStopCoordinator(DataUpdateCoordinator[TitsaStopData]):
         self._provider = provider
         self._consecutive_errors = 0
         self._last_manual_refresh_monotonic: float | None = None
+        self._manual_refresh_lock = asyncio.Lock()
         self._force_one_shot = False
         self._last_estimation_time: datetime | None = None
         self._unsub_schedule: CALLBACK_TYPE | None = None
         self._unsub_manual_expiry: CALLBACK_TYPE | None = None
         self._manual_snapshot_expires_at: datetime | None = None
 
+        initial_polling_active = not self.manual_only and (
+            self.schedule_entity is None
+            or (
+                (state := hass.states.get(self.schedule_entity)) is not None
+                and state.state == STATE_ON
+            )
+        )
+
         super().__init__(
             hass,
             _LOGGER,
             config_entry=config_entry,
             name=f"{DOMAIN}_{self.stop_id}",
-            update_interval=None if self.manual_only else self._next_poll_interval(),
+            update_interval=self._next_poll_interval() if initial_polling_active else None,
             always_update=False,
         )
 
@@ -134,6 +145,7 @@ class TitsaStopCoordinator(DataUpdateCoordinator[TitsaStopData]):
             filtered_arrivals=(),
             polling_paused=True,
             manual_snapshot=False,
+            manual_snapshot_expires_at=None,
         )
 
     def _cancel_manual_expiry(self) -> None:
@@ -143,12 +155,11 @@ class TitsaStopCoordinator(DataUpdateCoordinator[TitsaStopData]):
             self._unsub_manual_expiry = None
         self._manual_snapshot_expires_at = None
 
-    def _schedule_manual_expiry(self) -> None:
+    def _schedule_manual_expiry(self) -> datetime:
         """Automatically expire a paused manual snapshot after MANUAL_SNAPSHOT_TTL_SECONDS."""
         self._cancel_manual_expiry()
-        self._manual_snapshot_expires_at = dt_util.utcnow() + timedelta(
-            seconds=MANUAL_SNAPSHOT_TTL_SECONDS
-        )
+        expires_at = dt_util.utcnow() + timedelta(seconds=MANUAL_SNAPSHOT_TTL_SECONDS)
+        self._manual_snapshot_expires_at = expires_at
 
         @callback
         def _handle_manual_expiry(_now: datetime) -> None:
@@ -160,6 +171,7 @@ class TitsaStopCoordinator(DataUpdateCoordinator[TitsaStopData]):
                     self.stop_id,
                     MANUAL_SNAPSHOT_TTL_SECONDS,
                 )
+                self.update_interval = None
                 self.async_set_updated_data(self._build_paused_data())
 
         self._unsub_manual_expiry = async_call_later(
@@ -167,6 +179,7 @@ class TitsaStopCoordinator(DataUpdateCoordinator[TitsaStopData]):
             MANUAL_SNAPSHOT_TTL_SECONDS,
             _handle_manual_expiry,
         )
+        return expires_at
 
     def async_setup_schedule_listener(self) -> None:
         """Start listening to the optional schedule/binary_sensor entity."""
@@ -187,6 +200,7 @@ class TitsaStopCoordinator(DataUpdateCoordinator[TitsaStopData]):
                     self.stop_id,
                 )
                 self._cancel_manual_expiry()
+                self.update_interval = self._next_poll_interval()
                 self.hass.async_create_task(self.async_request_refresh())
             elif not new_active and old_active:
                 _LOGGER.debug(
@@ -196,6 +210,7 @@ class TitsaStopCoordinator(DataUpdateCoordinator[TitsaStopData]):
                 )
                 self._cancel_manual_expiry()
                 self._consecutive_errors = 0
+                self.update_interval = None
                 self.async_set_updated_data(self._build_paused_data())
 
         self._unsub_schedule = async_track_state_change_event(
@@ -203,6 +218,12 @@ class TitsaStopCoordinator(DataUpdateCoordinator[TitsaStopData]):
             [self.schedule_entity],
             _handle_schedule_change,
         )
+
+        # Handle startup race where the schedule entity became ON before listener attachment
+        if self.is_polling_active and self.data is not None and self.data.polling_paused:
+            self._cancel_manual_expiry()
+            self.update_interval = self._next_poll_interval()
+            self.hass.async_create_task(self.async_request_refresh())
 
     def async_cleanup(self) -> None:
         """Unsubscribe listeners and timers when unloading the coordinator."""
@@ -218,16 +239,44 @@ class TitsaStopCoordinator(DataUpdateCoordinator[TitsaStopData]):
         exponent = min(self._consecutive_errors, 4)
         return float(min(DEFAULT_SCAN_INTERVAL_SECONDS * (2**exponent), MAX_BACKOFF_SECONDS))
 
+    async def _async_fetch_stop_data(self, *, one_shot: bool) -> TitsaStopData:
+        """Fetch live arrivals from provider and build a TitsaStopData snapshot."""
+        snapshot = await self._provider.async_get_stop_arrivals(self.stop_id)
+
+        self._consecutive_errors = 0
+        self._last_estimation_time = snapshot.estimation_time
+        if snapshot.stop_name and self.stop_name == f"Stop {self.stop_id}":
+            self.stop_name = snapshot.stop_name
+
+        filtered = snapshot.filter_lines(self._selected_lines_set)
+        polling_active = self.is_polling_active
+        is_manual_snapshot = one_shot and not polling_active
+        expires_at: datetime | None = None
+        if is_manual_snapshot:
+            expires_at = self._schedule_manual_expiry()
+        else:
+            self._cancel_manual_expiry()
+
+        return TitsaStopData(
+            stop_id=self.stop_id,
+            stop_name=self.stop_name,
+            estimation_time=snapshot.estimation_time,
+            arrivals=snapshot.arrivals,
+            filtered_arrivals=filtered,
+            polling_paused=not polling_active,
+            manual_snapshot=is_manual_snapshot,
+            manual_snapshot_expires_at=expires_at,
+        )
+
     async def _async_update_data(self) -> TitsaStopData:
         """Fetch real-time arrivals if within schedule window or triggered manually."""
         one_shot = self._force_one_shot
         self._force_one_shot = False
 
-        # Re-jitter next interval for automatic polling; never enable timer in manual-only mode
-        if not self.manual_only:
-            self.update_interval = self._next_poll_interval()
-
         polling_active = self.is_polling_active
+        # Keep periodic timer disabled whenever polling is paused (0 wakeups while paused)
+        self.update_interval = self._next_poll_interval() if polling_active else None
+
         if not polling_active and not one_shot:
             # Preserve an active manual snapshot until its TTL timer expires
             if (
@@ -247,10 +296,10 @@ class TitsaStopCoordinator(DataUpdateCoordinator[TitsaStopData]):
             return self._build_paused_data()
 
         try:
-            snapshot = await self._provider.async_get_stop_arrivals(self.stop_id)
+            data = await self._async_fetch_stop_data(one_shot=one_shot)
         except TitsaRateLimitError as err:
             self._consecutive_errors += 1
-            retry_after = self._compute_backoff(err.retry_after)
+            retry_after = self._compute_backoff(err.retry_after) if polling_active else None
             raise UpdateFailed(
                 f"Rate limited fetching TITSA stop {self.stop_id}: {err}",
                 retry_after=retry_after,
@@ -258,53 +307,63 @@ class TitsaStopCoordinator(DataUpdateCoordinator[TitsaStopData]):
         except (TitsaConnectionError, TitsaParseError, TitsaStopNotFoundError, TitsaError) as err:
             self._consecutive_errors += 1
             explicit = err.retry_after if isinstance(err, TitsaConnectionError) else None
-            retry_after = self._compute_backoff(explicit)
+            retry_after = self._compute_backoff(explicit) if polling_active else None
             raise UpdateFailed(
                 f"Error fetching TITSA stop {self.stop_id}: {err}",
                 retry_after=retry_after,
             ) from err
 
-        self._consecutive_errors = 0
-        self._last_estimation_time = snapshot.estimation_time
-        if snapshot.stop_name and self.stop_name == f"Stop {self.stop_id}":
-            self.stop_name = snapshot.stop_name
-
-        filtered = snapshot.filter_lines(self._selected_lines_set)
-        is_manual_snapshot = one_shot and not polling_active
-        if is_manual_snapshot:
-            self._schedule_manual_expiry()
-        else:
-            self._cancel_manual_expiry()
-
-        return TitsaStopData(
-            stop_id=self.stop_id,
-            stop_name=self.stop_name,
-            estimation_time=snapshot.estimation_time,
-            arrivals=snapshot.arrivals,
-            filtered_arrivals=filtered,
-            polling_paused=not polling_active,
-            manual_snapshot=is_manual_snapshot,
-        )
+        self.update_interval = None if data.polling_paused else self._next_poll_interval()
+        return data
 
     async def async_manual_refresh(self) -> None:
         """Perform an on-demand one-shot refresh with a minimum cooldown."""
-        now_mono = time.monotonic()
-        if self._last_manual_refresh_monotonic is not None:
-            elapsed = now_mono - self._last_manual_refresh_monotonic
-            if elapsed < MANUAL_REFRESH_COOLDOWN_SECONDS:
-                remaining = math.ceil(MANUAL_REFRESH_COOLDOWN_SECONDS - elapsed)
+        async with self._manual_refresh_lock:
+            now_mono = time.monotonic()
+            if self._last_manual_refresh_monotonic is not None:
+                elapsed = now_mono - self._last_manual_refresh_monotonic
+                if elapsed < MANUAL_REFRESH_COOLDOWN_SECONDS:
+                    remaining = math.ceil(MANUAL_REFRESH_COOLDOWN_SECONDS - elapsed)
+                    raise HomeAssistantError(
+                        translation_domain=DOMAIN,
+                        translation_key="refresh_cooldown",
+                        translation_placeholders={"seconds": str(remaining)},
+                    )
+
+            self._last_manual_refresh_monotonic = now_mono
+
+            # While paused (manual-only or outside schedule window), fetch directly so a
+            # transient failure reports an error instead of leaving entities unavailable.
+            if not self.is_polling_active:
+                try:
+                    data = await self._async_fetch_stop_data(one_shot=True)
+                except TitsaError as err:
+                    self._consecutive_errors += 1
+                    _LOGGER.warning(
+                        "Manual refresh failed for paused TITSA stop %s: %s",
+                        self.stop_id,
+                        err,
+                    )
+                    raise HomeAssistantError(
+                        translation_domain=DOMAIN,
+                        translation_key="refresh_failed",
+                    ) from err
+
+                self.update_interval = None if data.polling_paused else self._next_poll_interval()
+                self.async_set_updated_data(data)
+                return
+
+            self._force_one_shot = True
+            try:
+                await self.async_refresh()
+            finally:
+                self._force_one_shot = False
+
+            if not self.last_update_success:
                 raise HomeAssistantError(
                     translation_domain=DOMAIN,
-                    translation_key="refresh_cooldown",
-                    translation_placeholders={"seconds": str(remaining)},
+                    translation_key="refresh_failed",
                 )
-
-        self._last_manual_refresh_monotonic = now_mono
-        self._force_one_shot = True
-        try:
-            await self.async_refresh()
-        finally:
-            self._force_one_shot = False
 
     def get_diagnostics(self) -> dict[str, object]:
         """Return safe diagnostics data for this stop coordinator."""
@@ -322,11 +381,20 @@ class TitsaStopCoordinator(DataUpdateCoordinator[TitsaStopData]):
             "schedule_entity": self.schedule_entity,
             "schedule_state": schedule_state,
             "is_polling_active": self.is_polling_active,
+            "update_interval_seconds": (
+                round(self.update_interval.total_seconds(), 1) if self.update_interval else None
+            ),
             "last_update_success": self.last_update_success,
             "consecutive_errors": self._consecutive_errors,
             "arrivals_count": len(self.data.arrivals) if self.data else 0,
             "filtered_arrivals_count": len(self.data.filtered_arrivals) if self.data else 0,
             "polling_paused": self.data.polling_paused if self.data else False,
+            "manual_snapshot": self.data.manual_snapshot if self.data else False,
+            "manual_snapshot_expires_at": (
+                self.data.manual_snapshot_expires_at.isoformat()
+                if self.data and self.data.manual_snapshot_expires_at
+                else None
+            ),
             "last_estimation": (
                 self.data.estimation_time.isoformat()
                 if self.data and self.data.estimation_time
