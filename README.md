@@ -1,16 +1,16 @@
 # TITSA para Home Assistant (`ha-titsa`)
 
-[![CI](https://github.com/alejandrojara/ha-titsa/actions/workflows/ci.yml/badge.svg)](https://github.com/alejandrojara/ha-titsa/actions/workflows/ci.yml)
-[![hassfest](https://github.com/alejandrojara/ha-titsa/actions/workflows/hassfest.yml/badge.svg)](https://github.com/alejandrojara/ha-titsa/actions/workflows/hassfest.yml)
-[![HACS](https://github.com/alejandrojara/ha-titsa/actions/workflows/hacs.yml/badge.svg)](https://github.com/alejandrojara/ha-titsa/actions/workflows/hacs.yml)
+[![CI](https://github.com/droscuro/ha-titsa/actions/workflows/ci.yml/badge.svg)](https://github.com/droscuro/ha-titsa/actions/workflows/ci.yml)
+[![hassfest](https://github.com/droscuro/ha-titsa/actions/workflows/hassfest.yml/badge.svg)](https://github.com/droscuro/ha-titsa/actions/workflows/hassfest.yml)
+[![HACS](https://github.com/droscuro/ha-titsa/actions/workflows/hacs.yml/badge.svg)](https://github.com/droscuro/ha-titsa/actions/workflows/hacs.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 Integración personalizada **no oficial** para **Home Assistant** que muestra los tiempos de llegada en tiempo real de las guaguas de **TITSA (Tenerife)** combinando el catálogo oficial de **Datos Abiertos del Cabildo de Tenerife (CC BY 4.0)** con las estimaciones en vivo por parada.
 
 > [!IMPORTANT]
-> **Componente no oficial:** Este proyecto es una integración comunitaria independiente desarrollada por terceros. **No está afiliado, patrocinado, avalado ni soportado oficialmente por Transportes Interurbanos de Tenerife, S.A. (TITSA) ni por el Cabildo Insular de Tenerife.** Para soporte o incidencias técnicas de esta integración utiliza únicamente el [issue tracker de este repositorio](https://github.com/alejandrojara/ha-titsa/issues) y nunca los canales de atención al cliente de TITSA.
+> **Componente no oficial:** Este proyecto es una integración comunitaria independiente desarrollada por terceros. **No está afiliado, patrocinado, avalado ni soportado oficialmente por Transportes Interurbanos de Tenerife, S.A. (TITSA) ni por el Cabildo Insular de Tenerife.** Para soporte o incidencias técnicas de esta integración utiliza únicamente el [issue tracker de este repositorio](https://github.com/droscuro/ha-titsa/issues) y nunca los canales de atención al cliente de TITSA.
 
-> **Tarjeta personalizada recomendada (estilo marquesina TITSA):** [`alejandrojara/ha-titsa-card`](https://github.com/alejandrojara/ha-titsa-card) (instalable vía HACS, con editor visual 100 % sin YAML). Esta integración también funciona por sí sola con tarjetas nativas de Home Assistant (ejemplos incluidos abajo).
+> **Tarjeta personalizada recomendada (estilo marquesina TITSA):** [`droscuro/ha-titsa-card`](https://github.com/droscuro/ha-titsa-card) (instalable vía HACS, con editor visual 100 % sin YAML). Esta integración también funciona por sí sola con tarjetas nativas de Home Assistant (ejemplos incluidos abajo).
 
 ---
 
@@ -35,9 +35,9 @@ Integración personalizada **no oficial** para **Home Assistant** que muestra lo
 
 ### Mediante HACS / Home Assistant Marketplace (recomendado)
 
-[![Añadir repositorio a HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=alejandrojara&repository=ha-titsa&category=integration)
+[![Añadir repositorio a HACS](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=droscuro&repository=ha-titsa&category=integration)
 
-1. Pulsa el botón superior (o añade `https://github.com/alejandrojara/ha-titsa` como repositorio personalizado de tipo **Integración** en HACS).
+1. Pulsa el botón superior (o añade `https://github.com/droscuro/ha-titsa` como repositorio personalizado de tipo **Integración** en HACS).
 2. Instala **TITSA** y reinicia Home Assistant.
 3. Añade la integración desde **Ajustes → Dispositivos y servicios → Añadir integración → TITSA**, o directamente con este botón:
 
