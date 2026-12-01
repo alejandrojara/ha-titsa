@@ -40,5 +40,5 @@ CATALOG_REFRESH_INTERVAL = timedelta(days=30)
 # Allowed domains for the optional polling-window schedule entity
 SCHEDULE_ENTITY_DOMAINS = ["schedule", "binary_sensor", "input_boolean"]
 
-USER_AGENT = f"HomeAssistant-TITSA/{VERSION} (+https://github.com/alejandrojara/ha-titsa)"
+USER_AGENT = f"HomeAssistant-TITSA/{VERSION} (+https://github.com/droscuro/ha-titsa)"
 STOP_WEB_URL_TEMPLATE = "https://titsa.com/correspondencias.php?idc={stop_id}"

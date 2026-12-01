@@ -5,13 +5,13 @@
     "vehicles_transport.public_transport"
   ],
   "codeowners": [
-    "@alejandrojara"
+    "@droscuro"
   ],
   "config_flow": true,
-  "documentation": "https://github.com/alejandrojara/ha-titsa",
+  "documentation": "https://github.com/droscuro/ha-titsa",
   "integration_type": "service",
   "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/alejandrojara/ha-titsa/issues",
+  "issue_tracker": "https://github.com/droscuro/ha-titsa/issues",
   "requirements": [],
   "single_config_entry": true,
   "version": "20261128.0"
